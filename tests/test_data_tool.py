@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.database.schema import init_db
 from scripts.data_tool import (
     check,
+    import_professions,
     import_resources,
     import_vacancies,
     parse_published_at,
@@ -75,10 +76,10 @@ class DataToolTests(unittest.TestCase):
         self.assertEqual(agg["SQL"], 50.0)
         self.assertNotIn("Teamwork", agg)
         self.assertNotIn("PostgreSQL", agg)
-        sal = {r[0]: (r[1], r[2]) for r in self.scalar("SELECT id, salary_kzt, salary_range_kzt FROM vacancies")}
-        self.assertEqual(sal["hh_kz:1"], (500000, "400 000 – 600 000 ₸"))
-        self.assertEqual(sal["hh_kz:7"], (None, ""))
-        pub = self.scalar("SELECT published_at FROM vacancies WHERE id = 'hh_kz:1'")[0][0]
+        sal = {r[0]: (r[1], r[2]) for r in self.scalar("SELECT external_id, salary_kzt, salary_range_kzt FROM vacancies")}
+        self.assertEqual(sal["1"], (500000, "400 000 – 600 000 ₸"))
+        self.assertEqual(sal["7"], (None, ""))
+        pub = self.scalar("SELECT published_at FROM vacancies WHERE id = 'hh_kz:backend:local:1'")[0][0]
         self.assertEqual(pub, "2026-11-18T04:00:00")  # +06:00 -> UTC
 
     def test_reimport_is_idempotent_and_sync_deactivates(self):
@@ -90,9 +91,37 @@ class DataToolTests(unittest.TestCase):
         self.run_async(go())
         self.assertEqual(self.scalar("SELECT COUNT(*) FROM vacancies")[0][0], 2)
         active = {r[0] for r in self.scalar("SELECT id FROM vacancies WHERE is_active = 1")}
-        self.assertEqual(active, {"hh_kz:1"})
-        skills = {r[0] for r in self.scalar("SELECT skill_name FROM vacancy_skills WHERE vacancy_id = 'hh_kz:1'")}
+        self.assertEqual(active, {"hh_kz:backend:local:1"})
+        skills = {r[0] for r in self.scalar(
+            "SELECT skill_name FROM vacancy_skills WHERE vacancy_id = 'hh_kz:backend:local:1'")}
         self.assertEqual(skills, {"Python", "Git"})
+
+    def test_same_vacancy_in_two_roles_is_kept_for_both(self):
+        """Поиски разных профессий на hh пересекаются: вакансия должна считаться в обеих."""
+        async def go():
+            await init_db(self.engine)
+            await import_vacancies(self.engine, [vac(1, "Python"), vac(1, "Python", role="data_engineer")])
+
+        self.run_async(go())
+        roles = {r[0] for r in self.scalar("SELECT role FROM vacancies WHERE external_id = '1'")}
+        self.assertEqual(roles, {"backend", "data_engineer"})
+
+    def test_professions_validation(self):
+        async def go():
+            await init_db(self.engine)
+            return await import_professions(self.engine, [
+                {"slug": "backend", "sphere": "IT", "name_ru": "Бэкенд-разработчик", "name_kk": "", "name_en": "Backend developer",
+                 "hh_role_ids": "96", "hh_query": "Python OR Java", "is_active": "true"},
+                {"slug": "manual_only", "sphere": "IT", "name_ru": "Только ручные данные", "hh_role_ids": "", "hh_query": ""},
+                {"slug": "Bad Slug", "sphere": "IT", "name_ru": "x"},
+                {"slug": "no_sphere", "sphere": "", "name_ru": "x"},
+                {"slug": "bad_ids", "sphere": "IT", "name_ru": "x", "hh_role_ids": "96,abc"},
+            ])
+
+        rep = self.run_async(go())
+        self.assertEqual((rep.ok, len(rep.rejected)), (2, 3))
+        self.assertEqual(sum(rep.warnings.values()), 1)  # manual_only: живой парсинг невозможен
+        self.assertEqual(self.scalar("SELECT hh_role_ids FROM professions WHERE slug = 'backend'")[0][0], "96")
 
     def test_resources_validation(self):
         async def go():

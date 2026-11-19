@@ -15,13 +15,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.config import settings
-from app.database.db_repository import engine, fetch_market_pulse, market_status
+from app.database.db_repository import engine, fetch_market_pulse, list_professions, market_status, resolve_role
 from app.database.schema import init_db
 from app.exceptions import MarketDataUnavailableError, SkillSyncPDFError
 from app.schemas import AnalyzeResponse, MarketPulse
 from app.services.ai.config import get_settings as get_ai_settings
 from app.services.ai.prompts import PROMPT_VERSION
 from app.services.ai_engine import AIConfigError, AIEngineError, generate_ai_analysis
+from app.services.market import ensure_fresh
 from app.services.pdf_parser import validate_and_extract_pdf_text
 
 # Настройка структурированного логирования производительности
@@ -46,7 +47,8 @@ app = FastAPI(
     title="SkillSync AI Backend",
     description=(
         "Инфраструктурное API хакатон-проекта SkillSync AI: парсинг PDF-силлабусов, "
-        "аналитика рынка труда из SQL-БД, SHA-256 кэширование и ИИ-анализ 6 фич."
+        "аналитика рынка труда (живой парсинг hh.kz с кэшем в SQL-БД или ручная загрузка), "
+        "SHA-256 кэширование и ИИ-анализ 6 фич."
     ),
     version="1.0.0",
 )
@@ -179,12 +181,18 @@ async def market_data_status() -> dict:
     return status
 
 
+@app.get("/api/professions", tags=["System"])
+async def professions_catalog() -> dict:
+    """Каталог «сфера -> профессия» для выбора на фронтенде (slug передаётся в /api/analyze как target_role)."""
+    return await list_professions()
+
+
 @app.post("/api/analyze", response_model=AnalyzeResponse, tags=["Analysis"])
 async def analyze_syllabus(
     file: UploadFile = File(..., description="PDF-файл учебного силлабуса (до 10 МБ)"),
     target_role: str = Form(
         default="backend",
-        description="Целевая IT-роль: backend, frontend или data_analyst",
+        description="Профессия: slug из /api/professions или название на ru/kk/en (опечатки допустимы)",
     ),
     region_mode: Literal["local", "remote"] = Form(
         default="local",
@@ -205,22 +213,36 @@ async def analyze_syllabus(
         read_ms,
     )
 
-    # Этап 2: Рыночная аналитика из SQL-БД (дёшево; нужна и для ключа кэша, и для анализа).
+    # Этап 2: Свежесть данных рынка. Снимок hh устарел -> парсим hh и обновляем БД; hh недоступен ->
+    # работаем на том, что уже есть в БД (старый снимок / ручная загрузка дата-инженера).
+    t0 = time.perf_counter()
+    role_key = await resolve_role(target_role)  # неизвестная роль -> 422
+    freshness = await ensure_fresh(role_key, region_mode)
+    logger.info(
+        "Этап 2 [Свежесть рынка]: role='%s', region='%s', статус=%s %s, время=%.2f мс",
+        role_key, region_mode, freshness.status, freshness.detail, (time.perf_counter() - t0) * 1000,
+    )
+
+    # Этап 3: Рыночная аналитика из SQL-БД (нужна и для ключа кэша, и для анализа).
     # Нет данных в БД -> MarketDataUnavailableError (503).
     t0 = time.perf_counter()
-    market_pulse = await fetch_market_pulse(
-        target_role=target_role,
-        region_mode=region_mode,
-    )
+    try:
+        market_pulse = await fetch_market_pulse(target_role=role_key, region_mode=region_mode)
+    except MarketDataUnavailableError as exc:
+        if freshness.status in ("failed", "backoff"):
+            raise MarketDataUnavailableError(
+                f"{exc.message.rstrip('.')}. Живой парсинг hh не удался: {freshness.detail}"
+            ) from exc
+        raise
     db_ms = (time.perf_counter() - t0) * 1000
     logger.info(
-        "Этап 2 [MarketPulse БД]: источник='%s', вакансий=%d, время=%.2f мс",
+        "Этап 3 [MarketPulse БД]: источник='%s', вакансий=%d, время=%.2f мс",
         market_pulse.data_source,
         market_pulse.total_vacancies,
         db_ms,
     )
 
-    # Этап 3: Проверка SHA-256 кэша
+    # Этап 4: Проверка SHA-256 кэша
     t0 = time.perf_counter()
     cache_key = _compute_cache_key(
         file_bytes=file_bytes,
@@ -246,7 +268,7 @@ async def analyze_syllabus(
         cache_lookup_ms,
     )
 
-    # Этап 4: Валидация и извлечение текста PDF в памяти (PyMuPDF)
+    # Этап 5: Валидация и извлечение текста PDF в памяти (PyMuPDF)
     t0 = time.perf_counter()
     syllabus_text = validate_and_extract_pdf_text(
         file_bytes=file_bytes,
@@ -254,12 +276,12 @@ async def analyze_syllabus(
     )
     pdf_ms = (time.perf_counter() - t0) * 1000
     logger.info(
-        "Этап 4 [Парсинг PDF]: извлечено=%d символов, время=%.2f мс",
+        "Этап 5 [Парсинг PDF]: извлечено=%d символов, время=%.2f мс",
         len(syllabus_text),
         pdf_ms,
     )
 
-    # Этап 5: Генерация ИИ-анализа по всем 6 фичам
+    # Этап 6: Генерация ИИ-анализа по всем 6 фичам
     t0 = time.perf_counter()
     analysis_result = await generate_ai_analysis(
         syllabus_text=syllabus_text,
@@ -269,13 +291,13 @@ async def analyze_syllabus(
     )
     ai_ms = (time.perf_counter() - t0) * 1000
     logger.info(
-        "Этап 5 [AI Engine]: role='%s', region='%s', время=%.2f мс",
+        "Этап 6 [AI Engine]: role='%s', region='%s', время=%.2f мс",
         analysis_result.target_role,
         analysis_result.region_mode,
         ai_ms,
     )
 
-    # Этап 6: Сохранение результата в cache.json (неполный ответ не кэшируем — следующий запрос повторит попытку)
+    # Этап 7: Сохранение результата в cache.json (неполный ответ не кэшируем — следующий запрос повторит попытку)
     t0 = time.perf_counter()
     if analysis_result.bridge_project is not None and analysis_result.resume_bullets:
         _write_to_cache(cache_key=cache_key, response_obj=analysis_result)
@@ -285,7 +307,7 @@ async def analyze_syllabus(
 
     total_ms = (time.perf_counter() - total_start) * 1000
     logger.info(
-        "Этап 6 [Запись кэша]: %.2f мс | ИТОГО /api/analyze завершён за %.2f мс",
+        "Этап 7 [Запись кэша]: %.2f мс | ИТОГО /api/analyze завершён за %.2f мс",
         cache_write_ms,
         total_ms,
     )

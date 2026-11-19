@@ -1,7 +1,7 @@
 """Асинхронный репозиторий данных рынка труда (Market Pulse, фича 3 + навыки и ресурсы для AI).
 
-Роли НЕ зашиты в код. Список ролей берётся из SQL (DISTINCT role). Неизвестная роль
-не превращается молча в другую: поднимается RoleNotFoundError (ValueError -> HTTP 422 в main.py).
+Роли НЕ зашиты в код: каталог профессий (таблица professions, названия ru/kk/en) + роли, по которым
+в БД уже есть данные. Неизвестная роль не превращается молча в другую: RoleNotFoundError (ValueError -> HTTP 422).
 
 Подставных данных нет: если БД недоступна или пуста, поднимается MarketDataUnavailableError (HTTP 503).
 
@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.config import settings
 from app.exceptions import MarketDataUnavailableError
 from app.schemas import LiveVacancy, MarketPulse, SkillDemand
+from app.services.market.config import get_market_settings
 
 logger = logging.getLogger("skillsync.db")
 
@@ -39,18 +40,7 @@ AI_TOP_SKILLS = 20         # сколько навыков отдаём ИИ д�
 
 
 class RoleNotFoundError(ValueError):
-    """Роли нет в БД (ни точного совпадения, ни синонима, ни похожего написания)."""
-
-
-# Синонимы применяются только если целевая роль реально существует в данных.
-_ALIASES = {
-    "backend_developer": "backend",
-    "python": "backend",
-    "frontend_developer": "frontend",
-    "react": "frontend",
-    "data": "data_analyst",
-    "analyst": "data_analyst",
-}
+    """Роли нет ни в каталоге профессий, ни в данных (ни по slug, ни по названию, ни по похожему написанию)."""
 
 
 def _slug(value: str) -> str:
@@ -62,35 +52,100 @@ def _normalize_region(region_mode: str) -> str:
     return "remote" if region_mode.strip().lower() == "remote" else "local"
 
 
-async def list_roles() -> list[str]:
-    """Все доступные роли: SQL (DISTINCT role)."""
-    roles: set[str] = set()
+def match_role(user_input: str, catalog: dict[str, list[str]]) -> str | None:
+    """Ввод пользователя -> slug. catalog: slug -> названия (ru/kk/en).
+
+    Порядок: slug -> точное название (без учёта регистра) -> похожее написание slug или названия."""
+    q = " ".join(user_input.strip().lower().split())
+    if not q:
+        return None
+    slug = _slug(q)
+    if slug in catalog:
+        return slug
+    by_name: dict[str, str] = {}
+    for s, names in catalog.items():
+        for n in [s.replace("_", " "), *names]:
+            key = " ".join((n or "").strip().lower().split())
+            if key:
+                by_name.setdefault(key, s)
+    if q in by_name:
+        return by_name[q]
+    close = difflib.get_close_matches(slug, list(catalog), n=1, cutoff=0.75)
+    if close:
+        return close[0]
+    close = difflib.get_close_matches(q, list(by_name), n=1, cutoff=0.75)
+    return by_name[close[0]] if close else None
+
+
+async def role_catalog() -> dict[str, list[str]]:
+    """slug -> названия: активные профессии каталога + роли, по которым уже есть агрегат (ручная загрузка)."""
+    catalog: dict[str, list[str]] = {}
     try:
         async with async_session_factory() as session:
+            rows = await session.execute(
+                text("SELECT slug, name_ru, name_kk, name_en FROM professions WHERE is_active = :a"), {"a": True}
+            )
+            for r in rows.mappings().all():
+                catalog[r["slug"]] = [r["name_ru"], r["name_kk"], r["name_en"]]
             rows = await session.execute(text("SELECT DISTINCT role FROM vacancy_skills_agg"))
-            roles |= {r[0] for r in rows.all() if r[0]}
+            for (role,) in rows.all():
+                if role:
+                    catalog.setdefault(role, [])
     except Exception as exc:  # БД не подключена / таблицы нет
-        logger.warning("Список ролей из SQL недоступен: %s", exc)
-    return sorted(roles)
+        logger.warning("Каталог ролей недоступен: %s", exc)
+    return catalog
+
+
+async def list_roles() -> list[str]:
+    """Все доступные роли (slug)."""
+    return sorted(await role_catalog())
 
 
 async def resolve_role(target_role: str) -> str:
-    """Приводит ввод пользователя к существующей роли: точное совпадение -> синоним -> похожее написание."""
-    roles = await list_roles()
-    if not roles:
+    """Приводит ввод пользователя к существующей роли (slug или название на ru/kk/en, с опечатками)."""
+    catalog = await role_catalog()
+    if not catalog:
         raise MarketDataUnavailableError(
-            "Данные рынка труда ещё не загружены в БД (таблица vacancy_skills_agg пуста или недоступна)."
+            "Нет ни каталога профессий, ни данных рынка в БД: дата-инженер должен загрузить professions.csv "
+            "(живой парсинг hh) или vacancies.csv (ручная загрузка)."
         )
-    slug = _slug(target_role)
-    if slug in roles:
-        return slug
-    alias = _ALIASES.get(slug)
-    if alias in roles:
-        return alias
-    close = difflib.get_close_matches(slug, roles, n=1, cutoff=0.75)
-    if close:
-        return close[0]
-    raise RoleNotFoundError(f"Роль '{target_role}' не найдена. Доступные роли: {', '.join(roles)}")
+    role = match_role(target_role, catalog)
+    if role is None:
+        raise RoleNotFoundError(f"Роль '{target_role}' не найдена. Доступные роли: {', '.join(sorted(catalog))}")
+    return role
+
+
+async def list_professions() -> dict[str, Any]:
+    """Каталог для фронтенда: сферы -> профессии + готовность данных по регионам.
+
+    Роли, у которых есть данные, но нет записи в каталоге (ручная загрузка), идут со sphere=""."""
+    market = get_market_settings()
+    min_skills = settings.min_skills_for_analysis
+    async with async_session_factory() as session:
+        profs = (await session.execute(
+            text("""SELECT slug, sphere, name_ru, name_kk, name_en, hh_role_ids, hh_query
+                    FROM professions WHERE is_active = :a ORDER BY sphere, name_ru"""), {"a": True}
+        )).mappings().all()
+        agg = (await session.execute(
+            text("SELECT role, region_mode, COUNT(*) AS n FROM vacancy_skills_agg GROUP BY role, region_mode")
+        )).mappings().all()
+    ready = {(r["role"], r["region_mode"]) for r in agg if int(r["n"]) >= min_skills}
+
+    def item(slug: str, names: tuple[str, str, str], live: bool) -> dict[str, Any]:
+        return {
+            "slug": slug, "name_ru": names[0], "name_kk": names[1], "name_en": names[2],
+            "live_parsing": live,  # данные подтянутся с hh при первом анализе
+            "ready": {m: (slug, m) in ready for m in ("local", "remote")},
+        }
+
+    spheres: dict[str, list[dict[str, Any]]] = {}
+    for p in profs:
+        live = market.hh_enabled and bool((p["hh_role_ids"] or "").strip() or (p["hh_query"] or "").strip())
+        spheres.setdefault(p["sphere"], []).append(item(p["slug"], (p["name_ru"], p["name_kk"], p["name_en"]), live))
+    known = {p["slug"] for p in profs}
+    for role in sorted({r for r, _ in ready} - known):
+        spheres.setdefault("", []).append(item(role, (role, "", ""), False))
+    return {"spheres": [{"sphere": s, "professions": items} for s, items in spheres.items()]}
 
 
 async def _sql_top_skills(session: AsyncSession, role: str, region: str, limit: int) -> list[SkillDemand]:
@@ -267,6 +322,12 @@ async def market_status() -> dict[str, Any]:
                 )
             ).mappings().all()
             res_count = (await session.execute(text("SELECT COUNT(DISTINCT id) FROM free_resources"))).scalar() or 0
+            prof_count = (await session.execute(
+                text("SELECT COUNT(*) FROM professions WHERE is_active = :a"), {"a": True})).scalar() or 0
+            snaps = (await session.execute(
+                text("""SELECT role, region_mode, source, fetched_at, attempted_at, status, vacancies_count, error
+                        FROM market_snapshots ORDER BY role, region_mode""")
+            )).mappings().all()
         skills_by_key = {(r["role"], r["region_mode"]): int(r["skills"]) for r in agg}
         keys = {(r["role"], r["region_mode"]) for r in vac} | set(skills_by_key)
         vac_by_key = {(r["role"], r["region_mode"]): int(r["vacancies"]) for r in vac}
@@ -281,11 +342,20 @@ async def market_status() -> dict[str, Any]:
             })
     except Exception as exc:
         error = str(exc)
-        res_count = 0
+        res_count = prof_count = 0
+        snaps = []
+    market = get_market_settings()
     return {
         "database_ok": error is None,
         "error": error,
         "min_skills_required": min_skills,
         "free_resources": int(res_count),
+        "professions": int(prof_count),
         "datasets": rows,
+        "hh": {
+            "enabled": market.hh_enabled,
+            "token_set": bool(market.hh_api_token),
+            "ttl_hours": market.ttl_hours,
+            "snapshots": [dict(s) for s in snaps],
+        },
     }
