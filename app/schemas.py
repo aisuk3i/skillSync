@@ -1,6 +1,6 @@
 """Strict Pydantic v2 schemas for all 6 SkillSync AI features."""
 
-from typing import Literal
+from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -109,7 +109,7 @@ class MarketPulse(BaseModel):
     )
     data_source: str = Field(
         default="sql_database",
-        description="Источник рыночных данных (sql_database или fallback_snapshot).",
+        description="Источник рыночных данных (всегда sql_database).",
     )
 
 
@@ -195,9 +195,9 @@ class AnalyzeResponse(BaseModel):
         ...,
         description="Фича 3: Пульс рынка труда из БД вакансий.",
     )
-    bridge_project: BridgeProject = Field(
-        ...,
-        description="Фича 4: ТЗ пет-проекта под реальные вакансии.",
+    bridge_project: Optional[BridgeProject] = Field(
+        default=None,
+        description="Фича 4: ТЗ пет-проекта. null — если LLM не смог сгенерировать валидный проект (остальные фичи при этом готовы).",
     )
     resume_bullets: list[ResumeBullet] = Field(
         ...,

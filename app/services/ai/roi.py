@@ -20,10 +20,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
-MIN_STEP_HOURS = 2
-MAX_STEP_HOURS = 60
-HOURS_PER_SKILL_ESTIMATE = 8
-FALLBACK_STEPS = 5
+MIN_STEP_HOURS = 2    # защитные границы оценки LLM, не подстановка значений
+MAX_STEP_HOURS = 120
 
 
 def norm(name: str) -> str:
@@ -56,7 +54,7 @@ class RawStep:
     description: str
     skills_covered: list[str]
     hours_to_learn: int
-    # resource_ids: list[str] = field(default_factory=list)
+    resource_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -99,11 +97,10 @@ def compute_roi(
     raw_steps: Sequence[RawStep],
     *,
     cap: int = 96,
-    base_min: int = 3,
-    base_max: int = 80,
-    fallback_title: str = "Learn: {skills}",
-    fallback_desc: str = "{skills}",
+    base_min: int = 0,
+    base_max: int = 100,
 ) -> RoiResult:
+    """Raises ValueError, если есть недостающие навыки, но LLM не дал ни одного пригодного шага."""
     index = SkillIndex(skills)
     covered_keys = {norm(s.name) for s in covered}
     covered_list = [s for s in skills if norm(s.name) in covered_keys]
@@ -124,6 +121,8 @@ def compute_roi(
     claimed: set[str] = set()
     prepared: list[tuple[RawStep, list[Any]]] = []
     for st in raw_steps:
+        if st.hours_to_learn <= 0:  # оценка времени обязательна, догадываться не будем
+            continue
         picked = []
         for name in st.skills_covered:
             sk = index.resolve(name)
@@ -137,16 +136,9 @@ def compute_roi(
         if picked:
             prepared.append((st, picked))
 
-    # 2. Фолбэк: LLM не дал ни одного пригодного шага — строим из топ-недостающих.
+    # 2. Подставных шагов нет: без пригодного плана от LLM ошибка, а не выдуманный роадмап.
     if not prepared and uncovered:
-        for sk in uncovered[:FALLBACK_STEPS]:
-            st = RawStep(
-                title=fallback_title.format(skills=sk.name),
-                description=fallback_desc.format(skills=sk.name),
-                skills_covered=[sk.name],
-                hours_to_learn=0,
-            )
-            prepared.append((st, [sk]))
+        raise ValueError("LLM не вернул ни одного пригодного шага роадмапа (навыки из БД + часы > 0)")
 
     if not prepared or gap == 0 or unc_w <= 0:
         steps = [
@@ -183,6 +175,5 @@ def compute_roi(
                      covered_list, uncovered)
 
 
-def _hours(st: RawStep, picked: list[Any]) -> int:
-    h = st.hours_to_learn if st.hours_to_learn and st.hours_to_learn > 0 else HOURS_PER_SKILL_ESTIMATE * len(picked)
-    return _clamp(int(h), MIN_STEP_HOURS, MAX_STEP_HOURS)
+def _hours(st: RawStep, _picked: list[Any] | None = None) -> int:
+    return _clamp(int(st.hours_to_learn), MIN_STEP_HOURS, MAX_STEP_HOURS)

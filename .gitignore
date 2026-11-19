@@ -9,3 +9,10 @@ cache.json
 *.sqlite3
 .DS_Store
 .pytest_cache/
+CLAUDE.md
+.claude/
+PROGRESS.md
+# данные от дата-инженера и отчёты загрузчика
+data/in/*
+!data/in/.gitkeep
+*.rejected.csv

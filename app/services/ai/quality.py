@@ -1,18 +1,19 @@
-"""Автопроверки качества ответа: используются в тестах и в scripts/eval_syllabi.py."""
+"""Автопроверки качества ответа AI-движка (язык, платные ресурсы, лимиты ROI, ссылки).
+
+Пока нигде не вызывается: заготовка для будущих eval-прогонов на реальных силлабусах."""
 from __future__ import annotations
 
 import re
 from typing import Iterable, Optional
 
 from .language import detect_language
-from .resources import ResourceCatalog
 from .roi import norm
 
 PAID_RE = re.compile(r"(?<!бес)платн|\bbootcamp|\bsubscription|\bпремиум|\bақылы|\bтөлемді", re.IGNORECASE)
 
 
 def quality_report(resp, skills: Iterable, expected_lang: Optional[str] = None,
-                   cap: int = 98, check_catalog: bool = True) -> list[str]:
+                   cap: int = 98, allowed_urls: Optional[set[str]] = None) -> list[str]:
     """Возвращает список проблем; пустой список = всё хорошо."""
     issues: list[str] = []
     skills = list(skills)
@@ -67,14 +68,12 @@ def quality_report(resp, skills: Iterable, expected_lang: Optional[str] = None,
     for tx in texts:
         if PAID_RE.search(tx or ""):
             issues.append(f"упоминание платного: {tx[:60]!r}")
-    if check_catalog:
-        allowed = {i["url"] for i in ResourceCatalog.builtin().items}
-        for s in resp.roadmap:
-            for r in s.resources:
-                if r.url not in allowed:
-                    issues.append(f"ресурс не из каталога: {r.url}")
-                if not r.url.startswith("https://"):
-                    issues.append(f"небезопасный URL: {r.url}")
+    for s in resp.roadmap:
+        for r in s.resources:
+            if allowed_urls is not None and r.url not in allowed_urls:
+                issues.append(f"ресурс не из каталога: {r.url}")
+            if not r.url.startswith("https://"):
+                issues.append(f"небезопасный URL: {r.url}")
 
     # Фича №6
     if not resp.resume_bullets:

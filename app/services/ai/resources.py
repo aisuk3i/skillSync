@@ -3,21 +3,16 @@
 LLM никогда не выдаёт URL сам: он выбирает `id` из каталога, а ссылку подставляет код.
 Поэтому галлюцинированных или платных ссылок в ответе быть не может.
 
-Источник каталога:
-  * если data-инженер передал таблицу free_resources (уже отфильтрованную по region_mode) —
-    используется ТОЛЬКО она;
-  * иначе — встроенный каталог data/free_resources.json.
+Источник каталога — таблица free_resources из БД (db_repository.fetch_free_resources).
+Если таблица пуста или в ней нет подходящего ресурса, ссылки ищет веб-поиск (llm.find_resources);
+встроенных/захардкоженных ссылок нет.
 """
 from __future__ import annotations
 
 import hashlib
-import json
-from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from .roi import norm
-
-_BUILTIN = Path(__file__).parent / "data" / "free_resources.json"
 
 
 class ResourceCatalog:
@@ -26,10 +21,6 @@ class ResourceCatalog:
         self._by_id = {i["id"]: i for i in items}
 
     # ---- конструкторы ---------------------------------------------------- #
-    @classmethod
-    def builtin(cls) -> "ResourceCatalog":
-        return cls(json.loads(_BUILTIN.read_text(encoding="utf-8")))
-
     @classmethod
     def from_external(cls, rows: Iterable[Any]) -> "ResourceCatalog":
         items: list[dict[str, Any]] = []
@@ -51,7 +42,7 @@ class ResourceCatalog:
                 "language": str(d.get("language") or "en"),
                 "keywords": [str(k).lower() for k in kws],
             })
-        return cls(items) if items else cls.builtin()
+        return cls(items)
 
     # ---- доступ ---------------------------------------------------------- #
     def get(self, rid: str) -> Optional[dict[str, Any]]:

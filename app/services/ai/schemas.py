@@ -1,11 +1,12 @@
-"""Схемы данных.
+"""Схемы данных AI-движка.
 
 Две группы:
   1. *LLM-схемы (суффикс LLM) — то, что модель возвращает через Structured Outputs.
-     Намеренно простые: без default-значений, без ограничений Field(...), без Optional —
-     так их принимают и Gemini (response_schema), и OpenAI (strict json_schema).
-  2. Публичный контракт: AIResponseSchema (то, что возвращает generate_ai_insights)
-     и AnalyzeResponse (= AIResponseSchema + market_pulse; финальный ответ API).
+     Намеренно простые: без default-значений и Optional — так их принимает OpenAI (strict json_schema).
+     Любой ответ LLM валидируется этими схемами (extra="forbid").
+  2. Публичный контракт движка: AIResponseSchema (то, что возвращает generate_ai_insights).
+     Финальный ответ API (AnalyzeResponse) собирает адаптер app/services/ai_engine.py
+     из AIResponseSchema + MarketPulse (app/schemas.py).
 """
 from __future__ import annotations
 
@@ -14,6 +15,12 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 RegionMode = Literal["local", "remote"]
+Lang = Literal["ru", "kk", "en"]
+ResourceKind = Literal["course", "video", "docs", "book", "tutorial", "practice"]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
 # --------------------------------------------------------------------------- #
@@ -49,12 +56,12 @@ class SkillDemand(BaseModel):
 # --------------------------------------------------------------------------- #
 # LLM-схемы (Structured Outputs)
 # --------------------------------------------------------------------------- #
-class CoveredSkillLLM(BaseModel):
+class CoveredSkillLLM(_Strict):
     skill: str          # точное имя навыка из списка рынка
     evidence: str       # дословная цитата из силлабуса (<= 15 слов)
 
 
-class SyllabusAnalysisLLM(BaseModel):  # Блок 1 — Фича №1
+class SyllabusAnalysisLLM(_Strict):  # Блок 1 — Фича №1
     summary: str
     syllabus_topics: list[str]
     matched_topics: list[str]
@@ -62,7 +69,7 @@ class SyllabusAnalysisLLM(BaseModel):  # Блок 1 — Фича №1
     covered_skills: list[CoveredSkillLLM]
 
 
-class RoadmapStepLLM(BaseModel):  # Блок 2 + Блок 5 — Фичи №2, №5
+class RoadmapStepLLM(_Strict):  # Блок 2 + Блок 5 — Фичи №2, №5
     title: str
     description: str
     skills_covered: list[str]
@@ -70,12 +77,12 @@ class RoadmapStepLLM(BaseModel):  # Блок 2 + Блок 5 — Фичи №2, �
     resource_ids: list[str]
 
 
-class RoadmapPlanLLM(BaseModel):
+class RoadmapPlanLLM(_Strict):
     steps: list[RoadmapStepLLM]
     region_advice: str
 
 
-class BridgeProject(BaseModel):  # Блок 4 — Фича №4 (используется и как LLM-схема, и как публичная)
+class BridgeProject(_Strict):  # Блок 4 — Фича №4 (используется и как LLM-схема, и как публичная)
     title: str
     description: str
     architecture_idea: str
@@ -83,17 +90,31 @@ class BridgeProject(BaseModel):  # Блок 4 — Фича №4 (использ�
     tasks: list[str]
     uses_syllabus_topics: list[str]
     uses_blind_spots: list[str]
+    estimated_hours: int  # оценка LLM: часы на MVP одним студентом
 
 
-class ResumeBullet(BaseModel):  # Блок 6 — Фича №6
+class ResumeBullet(_Strict):  # Блок 6 — Фича №6
     original_topic: str
     hr_resume_bullet: str
     tools: list[str]
     metric_hint: str
 
 
-class ResumeBulletsLLM(BaseModel):
+class ResumeBulletsLLM(_Strict):
     bullets: list[ResumeBullet]
+
+
+class WebResourceLLM(_Strict):  # веб-поиск бесплатных материалов по навыку
+    skill: str
+    title: str
+    url: str
+    language: Lang
+    kind: ResourceKind
+    is_free: bool
+
+
+class WebResourcesLLM(_Strict):
+    resources: list[WebResourceLLM]
 
 
 # --------------------------------------------------------------------------- #
@@ -120,7 +141,7 @@ class RoadmapStep(BaseModel):
 class AIResponseSchema(BaseModel):
     """Фичи №1, №2, №4, №5, №6."""
 
-    language: Literal["ru", "kk", "en"]
+    language: Lang
     summary: str
     # Фича №1
     matched_topics: list[str]
@@ -138,22 +159,3 @@ class AIResponseSchema(BaseModel):
     region_advice: str
     # Фича №6
     resume_bullets: list[ResumeBullet] = Field(default_factory=list)
-
-
-# --- Фича №3 (данные data-инженера; форма согласована с Backend 2) ---------- #
-class SalaryRange(BaseModel):
-    min: int
-    max: int
-
-
-class MarketPulse(BaseModel):
-    total_vacancies: int
-    avg_salary_kzt: SalaryRange
-    top_skills: list[SkillDemand]
-    vacancy_links: list[str]
-
-
-class AnalyzeResponse(AIResponseSchema):
-    """Финальный JSON для фронтенда = ИИ-часть + «Пульс рынка»."""
-
-    market_pulse: MarketPulse

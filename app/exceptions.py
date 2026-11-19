@@ -1,6 +1,16 @@
 """Custom domain exceptions for SkillSync AI."""
 
 
+class MarketDataUnavailableError(Exception):
+    """В БД нет данных рынка труда (БД недоступна или пуста) -> HTTP 503."""
+
+    error_code = "MARKET_DATA_UNAVAILABLE"
+
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__(message)
+
+
 class SkillSyncPDFError(Exception):
     """Base exception for PDF validation and parsing errors."""
 

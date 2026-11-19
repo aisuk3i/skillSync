@@ -15,6 +15,8 @@ from typing import Sequence
 
 from .language import LANGUAGE_NAMES
 
+PROMPT_VERSION = "2"  # меняйте при правке промптов: входит в ключ кэша
+
 TONE = {
     "ru": "friendly and to the point, like an older mentor; address the student informally as «ты»; no bureaucratic wording",
     "kk": "friendly and to the point, like an older mentor; address the student informally as «сен»; natural spoken-written Kazakh, no calques from Russian",
@@ -82,8 +84,8 @@ For each step:
 - title: short, imperative.
 - description: 1-2 sentences, concretely WHAT to do or build (no vague "study X").
 - skills_covered: 1-3 skills copied EXACTLY from BLIND SPOTS. Each blind spot may appear in at most ONE step.
-- hours_to_learn: realistic hours for a student studying alongside classes (usually 6-40).
-- resource_ids: 1-3 ids chosen ONLY from the FREE RESOURCES list below; use an empty list if none fits.
+- hours_to_learn: your honest estimate, in whole hours (>= 1), of how long a student needs to reach Junior/Trainee working proficiency in ALL skills of the step, studying alongside classes. Base it on the real scope of those skills.
+- resource_ids: 1-3 ids chosen ONLY from the FREE RESOURCES list below; use an empty list if none fits or the list is empty.
 DO NOT output percentages or scores: the ROI is calculated by the system."""
 
 BLOCK_5 = """REGION MODE: {region_mode}{city_part}
@@ -118,7 +120,7 @@ def block_2_5(
             region_mode=region_mode,
             city_part=city_part,
             region_rules=REGION_RULES[region_mode],
-            resources=resources_text,
+            resources=resources_text or "(the list is empty: return an empty resource_ids list for every step)",
         )
     )
     return system_prompt(language), user
@@ -143,7 +145,8 @@ Design ONE concrete project:
 - tasks: 5-8 ordered, imperative, verifiable tasks. Include one about tests and one about running/deploying it. Each task names the technology it uses.
 - uses_syllabus_topics: 2-5 items from ALREADY KNOWN that the project reuses.
 - uses_blind_spots: exactly the three blind-spot skills.
-Scope: finishable in 20-40 hours by one student. No paid services."""
+- estimated_hours: your honest estimate, in whole hours, to build a working MVP of this project alone, derived from the tasks above.
+Scope: a realistic student project. No paid services."""
 
 
 def block_4(language: str, role: str, known: Sequence[str], blind3: Sequence) -> tuple[str, str]:
@@ -179,3 +182,23 @@ GENDER_NOTE = {
 
 def block_6(language: str, syllabus: str) -> tuple[str, str]:
     return system_prompt(language), BLOCK_6.format(syllabus=syllabus, gender_note=GENDER_NOTE[language])
+
+
+# --------------------------------------------------------------------------- #
+# Веб-поиск бесплатных материалов (когда в БД нет ресурсов по навыку)
+# --------------------------------------------------------------------------- #
+BLOCK_WEB = """TASK: FIND FREE LEARNING MATERIALS with web search for these skills:
+{skills}
+
+Rules:
+- Search the web and return 1-3 materials PER skill: official documentation, free video courses/lectures, free interactive tutorials, free online books.
+- Every material MUST be completely free to access without payment, subscription or paid certificate (is_free = true). Skip anything else.
+- Return ONLY pages that you actually found through search; copy the URL exactly. Prefer https, official or well-known sources.
+- Prefer materials in the answer language ({language_name}); English is acceptable when no good material exists in that language.
+- skill = the EXACT skill name from the list above that the material teaches.
+- title = the page's real title; language = the material's language (ru | kk | en); kind = course | video | docs | book | tutorial | practice."""
+
+
+def block_web_resources(language: str, skills: Sequence[str]) -> tuple[str, str]:
+    skills_s = "\n".join(f"- {s}" for s in skills)
+    return system_prompt(language), BLOCK_WEB.format(skills=skills_s, language_name=LANGUAGE_NAMES[language])

@@ -13,7 +13,8 @@ class Settings:
 
     environment: str = os.getenv("ENVIRONMENT", "dev")
     database_url: str = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./skillsync.db")
-    ai_api_key: str = os.getenv("AI_API_KEY", "your_api_key_here")
+    # Минимум навыков роли в БД, при котором сравнение с силлабусом считается осмысленным
+    min_skills_for_analysis: int = int(os.getenv("MIN_SKILLS_FOR_ANALYSIS", "5"))
     cache_file_path: str = os.getenv("CACHE_FILE_PATH", "cache.json")
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
 
