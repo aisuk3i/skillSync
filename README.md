@@ -115,12 +115,22 @@ tests/
 
 Тесты не ходят ни в OpenAI, ни в hh: LLM и HTTP подменяются моками.
 
-## Docker
+## Docker и деплой
 
 ```bash
 docker build -t skillsync-backend .
-docker run -p 8000:8000 --env-file .env \
-  -v "$(pwd)/skillsync.db:/app/skillsync.db" skillsync-backend
+docker run -d -p 8000:8000 \
+  -e OPENAI_API_KEY=sk-... \
+  -e DATABASE_URL=sqlite+aiosqlite:////data/skillsync.db \
+  -v skillsync-data:/data skillsync-backend
 ```
 
-`.env` и БД не попадают в образ (см. `.dockerignore`): ключ передаётся через `--env-file`, база монтируется томом.
+Сайт откроется на `http://<сервер>:8000/`, фронтенд (`frontend/`) раздаётся тем же сервером.
+
+**Данные.** Файл БД в git не хранится. При старте контейнер выполняет `python -m scripts.seed if-empty`: создаёт таблицы и, если вакансий нет, загружает стартовые данные из `data/seed/*.csv` (6 профессий, ~280 вакансий hh.kz). Непустую БД скрипт не трогает. Поэтому свежий сервер сразу готов к анализу и не зависит от капчи hh.
+
+- Обновить стартовые данные из своей рабочей БД: `python -m scripts.seed export`, затем закоммитить `data/seed/`.
+- Освежить данные на сервере: `docker exec <контейнер> python -m scripts.data_tool warm` (hh может вернуть капчу).
+- Том `/data` нужен, чтобы БД переживала пересоздание контейнера. Без него при каждом деплое снова загрузится seed. Кэш анализа (`cache.json`) в томе не лежит и сбрасывается.
+- `.env` и БД не попадают в образ (см. `.dockerignore`). Ключ OpenAI передавайте переменной окружения хостинга. Платформа может задать `PORT`, он учитывается.
+- Запускайте один воркер. Авторизации нет: любой, знающий адрес, может запускать анализы за ваш ключ и вызвать `DELETE /api/cache`.

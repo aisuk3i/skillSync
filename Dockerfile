@@ -17,4 +17,6 @@ COPY . .
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Перед стартом: создать таблицы и, если БД пуста, загрузить data/seed/*.csv (иначе анализ вернёт 503).
+# Для сохранности данных смонтируйте том и задайте DATABASE_URL=sqlite+aiosqlite:////data/skillsync.db
+CMD ["sh", "-c", "python -m scripts.seed if-empty && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
