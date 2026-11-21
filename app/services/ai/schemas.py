@@ -15,6 +15,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 RegionMode = Literal["local", "remote"]
+DocumentType = Literal["syllabus", "curriculum"]  # силлабус(ы) | рабочий учебный план
 Lang = Literal["ru", "kk", "en"]
 ResourceKind = Literal["course", "video", "docs", "book", "tutorial", "practice"]
 
@@ -104,6 +105,24 @@ class ResumeBulletsLLM(_Strict):
     bullets: list[ResumeBullet]
 
 
+ElectiveKind = Literal["choice", "slot"]  # choice — варианты перечислены в РУП; slot — только «Дисциплина по выбору N»
+
+
+class ElectiveGroupLLM(_Strict):  # Блок 7 — элективы (только РУП)
+    kind: ElectiveKind
+    semester: str            # как в документе: "5", "3 курс"; "" — не указан
+    group_name: str          # "КВ 3", "Дисциплина по выбору 3" ... — дословно из РУП
+    options: list[str]       # choice: альтернативные дисциплины — дословно из РУП; slot: []
+    recommended: str         # choice: одна из options; slot: ""
+    focus: str               # slot: какое направление искать в каталоге элективов; choice: ""
+    reason: str
+    market_skills: list[str]  # точные имена навыков рынка (choice — даёт recommended; slot — стоит закрыть)
+
+
+class ElectivesLLM(_Strict):
+    groups: list[ElectiveGroupLLM]
+
+
 class WebResourceLLM(_Strict):  # веб-поиск бесплатных материалов по навыку
     skill: str
     title: str
@@ -138,10 +157,25 @@ class RoadmapStep(BaseModel):
     resources: list[Resource]
 
 
+class ElectiveRecommendation(BaseModel):
+    """Совет по элективу РУП: choice — какой из перечисленных вариантов выбрать;
+    slot — в РУП только «Дисциплина по выбору N»: какое направление искать и какие навыки рынка закрыть."""
+
+    kind: ElectiveKind = "choice"
+    semester: str
+    group_name: str
+    options: list[str]
+    recommended: str
+    focus: str = ""
+    reason: str
+    market_skills: list[SkillDemand]  # спрос — из вакансий hh в БД, не от LLM
+
+
 class AIResponseSchema(BaseModel):
-    """Фичи №1, №2, №4, №5, №6."""
+    """Фичи №1, №2, №4, №5, №6 + советы по элективам (режим РУП)."""
 
     language: Lang
+    document_type: DocumentType = "syllabus"
     summary: str
     # Фича №1
     matched_topics: list[str]
@@ -159,3 +193,5 @@ class AIResponseSchema(BaseModel):
     region_advice: str
     # Фича №6
     resume_bullets: list[ResumeBullet] = Field(default_factory=list)
+    # Элективы (только document_type="curriculum")
+    electives: list[ElectiveRecommendation] = Field(default_factory=list)

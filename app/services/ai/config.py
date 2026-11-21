@@ -29,7 +29,8 @@ class Settings:
     temperature: float
     timeout_s: float
     max_retries: int
-    max_syllabus_chars: int
+    max_syllabus_chars: int      # бюджет текста на ВСЕ загруженные силлабусы
+    max_curriculum_chars: int    # бюджет текста РУП (таблица на 4 года длиннее силлабуса)
     roi_cap: int
     roi_base_min: int
     roi_base_max: int
@@ -48,7 +49,8 @@ def get_settings() -> Settings:
         temperature=float(os.getenv("LLM_TEMPERATURE", "0.3")),
         timeout_s=float(os.getenv("LLM_TIMEOUT_S", "45")),
         max_retries=max(1, int(os.getenv("LLM_MAX_RETRIES", "3"))),
-        max_syllabus_chars=int(os.getenv("MAX_SYLLABUS_CHARS", "12000")),
+        max_syllabus_chars=int(os.getenv("MAX_SYLLABUS_CHARS", "24000")),
+        max_curriculum_chars=int(os.getenv("MAX_CURRICULUM_CHARS", "40000")),
         roi_cap=int(os.getenv("ROI_CAP", "96")),
         roi_base_min=int(os.getenv("ROI_BASE_MIN", "0")),
         roi_base_max=int(os.getenv("ROI_BASE_MAX", "100")),

@@ -18,10 +18,12 @@ class Settings:
     cache_file_path: str = os.getenv("CACHE_FILE_PATH", "cache.json")
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
 
-    # PDF validation constraints
-    max_pdf_size_bytes: int = 10 * 1024 * 1024  # 10 MB
+    # Загрузка документов (PDF / DOCX / XLSX)
+    max_pdf_size_bytes: int = 10 * 1024 * 1024  # 10 MB на файл (любой формат)
+    max_unzipped_bytes: int = 100 * 1024 * 1024  # защита от zip-бомб в DOCX/XLSX
     min_extracted_chars: int = 100
-    max_extracted_chars: int = 15_000
+    max_extracted_chars: int = 60_000  # технический потолок текста одного файла; бюджет для LLM — в AI-настройках
+    max_syllabus_files: int = int(os.getenv("MAX_SYLLABUS_FILES", "10"))
 
 
 settings = Settings()

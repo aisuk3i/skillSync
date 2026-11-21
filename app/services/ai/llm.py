@@ -33,9 +33,15 @@ class LLMClient(Protocol):
 
 
 def _cited_urls(resp: Any) -> list[str]:
-    """Достаёт URL из аннотаций url_citation ответа Responses API."""
+    """URL, которые реально видел веб-поиск: источники web_search_call (include=web_search_call.action.sources)
+    и аннотации url_citation. При structured output аннотаций обычно нет — остаются источники поиска."""
     urls: list[str] = []
     for item in getattr(resp, "output", None) or []:
+        if getattr(item, "type", None) == "web_search_call":
+            for src in getattr(getattr(item, "action", None), "sources", None) or []:
+                if getattr(src, "url", None):
+                    urls.append(src.url)
+            continue
         if getattr(item, "type", None) != "message":
             continue
         for part in getattr(item, "content", None) or []:
@@ -83,6 +89,7 @@ class OpenAIClient:
             model=self._search_model,
             input=[{"role": "system", "content": system}, {"role": "user", "content": user}],
             tools=[{"type": "web_search"}],
+            include=["web_search_call.action.sources"],
             text_format=WebResourcesLLM,
         )
         parsed = resp.output_parsed

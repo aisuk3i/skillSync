@@ -7,16 +7,19 @@ main.py вызывает generate_ai_analysis(...) и получает гото�
 from __future__ import annotations
 
 import logging
+from typing import Optional, Sequence, Union
 from urllib.parse import urlparse
 
 from app.database.db_repository import fetch_ai_skills, fetch_free_resources
 from app.schemas import (
     AnalyzeResponse,
     BridgeProject,
+    ElectiveRecommendation,
     FreeResource,
     MarketPulse,
     ResumeBullet,
     RoadmapStep,
+    SkillDemand,
     SyllabusXRay,
 )
 from app.services.ai import AIConfigError, AIEngineError, generate_ai_insights  # noqa: F401  (реэкспорт для main.py)
@@ -33,7 +36,8 @@ def _platform(url: str) -> str:
 
 
 def _to_analyze_response(
-    ai: AIResponseSchema, market_pulse: MarketPulse, target_role: str, region_mode: str
+    ai: AIResponseSchema, market_pulse: MarketPulse, target_role: str, region_mode: str,
+    documents: Sequence[str] = (),
 ) -> AnalyzeResponse:
     bp = ai.bridge_project
     if bp is None:
@@ -71,6 +75,10 @@ def _to_analyze_response(
 
     return AnalyzeResponse(
         target_role=target_role,
+        document_type=ai.document_type,
+        documents=list(documents),
+        language=ai.language,
+        summary=ai.summary,
         region_mode=region_mode,  # type: ignore[arg-type]
         base_match_score=float(ai.base_match_score),
         potential_match_score=float(ai.projected_match_score),
@@ -82,6 +90,7 @@ def _to_analyze_response(
         ),
         roi_roadmap=roadmap,
         market_pulse=market_pulse,
+        region_advice=ai.region_advice,
         bridge_project=bridge,
         resume_bullets=[
             ResumeBullet(
@@ -91,16 +100,34 @@ def _to_analyze_response(
             )
             for b in ai.resume_bullets
         ],
+        elective_recommendations=[
+            ElectiveRecommendation(
+                kind=e.kind,
+                semester=e.semester,
+                group_name=e.group_name,
+                options=e.options,
+                recommended=e.recommended,
+                focus=e.focus,
+                reason=e.reason,
+                market_skills=[SkillDemand(skill=s.name, demand_percentage=s.demand_percentage)
+                               for s in e.market_skills],
+            )
+            for e in ai.electives
+        ],
     )
 
 
 async def generate_ai_analysis(
-    syllabus_text: str,
+    documents: Union[str, Sequence[tuple[str, str]]],
     market_pulse: MarketPulse,
     target_role: str,
     region_mode: str,
+    document_type: str = "syllabus",
+    language: Optional[str] = None,
 ) -> AnalyzeResponse:
-    """Фичи 1, 2, 4, 5, 6 — через AI Engine; фича 3 (market_pulse) берётся из БД как есть.
+    """Фичи 1, 2, 4, 5, 6 (+ элективы для РУП) — через AI Engine; фича 3 (market_pulse) — из БД как есть.
+
+    documents — текст или [(имя файла, текст), ...].
 
     Роль и навыки берутся из данных БД: role_key — это роль, которую реально
     нашёл репозиторий (market_pulse.target_role), а не сырой ввод пользователя."""
@@ -112,10 +139,13 @@ async def generate_ai_analysis(
     # SkillDemand из app/schemas использует поле `skill` — движок понимает этот алиас.
     skills = [s.model_dump() for s in skill_models]
     ai = await generate_ai_insights(
-        syllabus_text,
+        documents,
         skills,
         region_mode,
         target_role=role_key.replace("_", " "),
         free_resources=free_resources,
+        document_type=document_type,
+        language=language,
     )
-    return _to_analyze_response(ai, market_pulse, role_key, region_mode)
+    names = [] if isinstance(documents, str) else [name for name, _ in documents]
+    return _to_analyze_response(ai, market_pulse, role_key, region_mode, names)

@@ -149,6 +149,19 @@ class DataToolTests(unittest.TestCase):
 
         self.assertEqual(self.run_async(go()), (1, 1))
 
+    def test_renormalize_applies_new_dictionaries_to_stored_skills(self):
+        from app.database.ingest import renormalize_skills
+
+        async def go():
+            await init_db(self.engine)
+            await import_vacancies(self.engine, [vac(1, "ML; Python; IT"), vac(2, "Machine Learning; Python")])
+            changed = await renormalize_skills(self.engine, {"ml": "Machine Learning"}, {"it"})
+            await refresh_aggregates(self.engine, min_count=2)
+            return changed
+        self.assertEqual(self.run_async(go()), 1)  # изменилась только вакансия 1
+        agg = dict(self.scalar("SELECT skill_name, vacancies_count FROM vacancy_skills_agg"))
+        self.assertEqual(agg, {"Machine Learning": 2, "Python": 2})
+
     def test_helpers(self):
         self.assertEqual(parse_published_at("2026-11-18T10:00:00Z"), "2026-11-18T10:00:00")
         self.assertEqual(salary_fields(500000, None), (500000, "от 500 000 ₸"))

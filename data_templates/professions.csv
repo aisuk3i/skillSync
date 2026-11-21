@@ -1,1 +1,7 @@
 slug,sphere,name_ru,name_kk,name_en,hh_role_ids,hh_query,is_active
+backend,IT,Backend-разработчик,Backend-әзірлеуші,Backend Developer,,"Backend OR бэкенд OR бекенд OR ""back-end""",true
+frontend,IT,Frontend-разработчик,Frontend-әзірлеуші,Frontend Developer,,"Frontend OR фронтенд OR ""front-end""",true
+data_analyst,IT,Аналитик данных,Деректер талдаушысы,Data Analyst,,"""Аналитик данных"" OR ""Data Analyst"" OR ""BI-аналитик"" OR ""BI аналитик""",true
+data_scientist,IT,Data Scientist,Data Scientist,Data Scientist,,"""Data Scientist"" OR ""ML engineer"" OR ""ML-инженер""",true
+qa,IT,QA-инженер,QA-инженер,QA Engineer,,"QA OR тестировщик OR ""инженер по тестированию""",true
+devops,IT,DevOps-инженер,DevOps-инженер,DevOps Engineer,,DevOps OR SRE,true

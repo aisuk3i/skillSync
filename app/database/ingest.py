@@ -123,11 +123,18 @@ def salary_fields(lo: Optional[int], hi: Optional[int]) -> tuple[Optional[int], 
 
 
 def clean_skill(raw: str) -> str:
-    return re.sub(r"\s+", " ", raw.strip(" \t\r\n.,;:•-–—")).strip()
+    s = re.sub(r"\s+", " ", raw.strip(" \t\r\n,;:•-–—")).strip().rstrip(".")
+    if s.startswith(".") and not re.match(r"\.[A-Za-z]", s):  # ".NET" оставляем, ". Python" чистим
+        s = s.lstrip(". ")
+    return s
 
 
 def split_skills(raw: str) -> list[str]:
     return [s for s in (clean_skill(x) for x in re.split(r"[;|\n]", raw or "")) if s]
+
+
+# «Английский — B1 — Средний», «Русский — C2 — В совершенстве»: уровень языка, а не навык
+_LANG_LEVEL_RE = re.compile(r"^[А-Яа-яЁёA-Za-z]+ — [ABC][12] — ")
 
 
 def resolve_skills(raw_skills: list[str], aliases: dict[str, str], stop: set[str], canon: dict[str, str]) -> list[str]:
@@ -137,7 +144,7 @@ def resolve_skills(raw_skills: list[str], aliases: dict[str, str], stop: set[str
     for s in raw_skills:
         s = aliases.get(s.lower(), s)
         key = s.lower()
-        if key in stop or len(s) > MAX_SKILL_LEN or len(s) < 2:
+        if key in stop or len(s) > MAX_SKILL_LEN or len(s) < 2 or _LANG_LEVEL_RE.match(s):
             continue
         s = canon.get(key, s)
         if key not in seen:
@@ -488,6 +495,31 @@ async def _refresh_aggregates(conn: AsyncConnection, min_count: int,
     )
     n = (await conn.execute(text("SELECT COUNT(*) FROM vacancy_skills_agg" + scope_del), params)).scalar() or 0
     return int(n)
+
+
+async def renormalize_skills(engine: AsyncEngine, aliases: dict[str, str], stop: set[str]) -> int:
+    """Переприменяет словари навыков (алиасы, стоп-лист) к уже сохранённым vacancy_skills — без повторного
+    парсинга hh. Возвращает число вакансий, у которых изменился набор навыков."""
+    async with engine.begin() as conn:
+        rows = (await conn.execute(text("SELECT vacancy_id, skill_name FROM vacancy_skills"))).all()
+        per_vacancy: dict[str, list[str]] = {}
+        forms: dict[str, Counter] = {}
+        for vid, skill in rows:
+            per_vacancy.setdefault(vid, []).append(skill)
+            s = aliases.get(skill.lower(), skill)
+            forms.setdefault(s.lower(), Counter())[s] += 1
+        canon = {k: c.most_common(1)[0][0] for k, c in forms.items()}
+        changed = 0
+        for vid, skills in per_vacancy.items():
+            new = resolve_skills(skills, aliases, stop, canon)
+            if new == skills:
+                continue
+            changed += 1
+            await conn.execute(text("DELETE FROM vacancy_skills WHERE vacancy_id = :id"), {"id": vid})
+            for s in new:
+                await conn.execute(text("INSERT INTO vacancy_skills (vacancy_id, skill_name) VALUES (:id, :s)"),
+                                   {"id": vid, "s": s})
+    return changed
 
 
 async def refresh_aggregates(engine: AsyncEngine, min_count: int = 3,

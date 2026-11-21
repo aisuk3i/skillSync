@@ -182,7 +182,8 @@ async def fetch_market_pulse(target_role: str, region_mode: str) -> MarketPulse:
                     text(
                         """
                         SELECT COUNT(id) AS total_vacancies,
-                               COALESCE(ROUND(AVG(salary_kzt)), 0) AS average_salary_kzt
+                               COALESCE(ROUND(AVG(salary_kzt)), 0) AS average_salary_kzt,
+                               COUNT(salary_kzt) AS vacancies_with_salary
                         FROM vacancies
                         WHERE role = :role AND region_mode = :region_mode AND is_active = :active
                         """
@@ -217,6 +218,7 @@ async def fetch_market_pulse(target_role: str, region_mode: str) -> MarketPulse:
             region_mode=region_key,  # type: ignore[arg-type]
             total_vacancies=int(stats["total_vacancies"]),
             average_salary_kzt=int(stats["average_salary_kzt"] or 0),
+            vacancies_with_salary=int(stats["vacancies_with_salary"] or 0),
             top_skills=skills,
             live_vacancies=[
                 LiveVacancy(

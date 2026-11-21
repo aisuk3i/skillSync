@@ -4,8 +4,11 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 
+DocumentType = Literal["syllabus", "curriculum"]
+
+
 class SyllabusXRay(BaseModel):
-    """Фича 1: «Рентген силлабуса» — аудит академической программы против рынка."""
+    """Фича 1: «Рентген» — аудит силлабуса(ов) или учебного плана против рынка."""
 
     matched_topics: list[str] = Field(
         ...,
@@ -97,7 +100,12 @@ class MarketPulse(BaseModel):
     average_salary_kzt: int = Field(
         ...,
         ge=0,
-        description="Средняя предлагаемая зарплата по рынку в тенге (KZT).",
+        description="Средняя предлагаемая зарплата по рынку в тенге (KZT); 0 — ни в одной вакансии зарплата не указана.",
+    )
+    vacancies_with_salary: int = Field(
+        default=0,
+        ge=0,
+        description="По скольким вакансиям посчитана средняя зарплата (в остальных она не указана).",
     )
     top_skills: list[SkillDemand] = Field(
         ...,
@@ -158,10 +166,37 @@ class ResumeBullet(BaseModel):
     )
 
 
+class ElectiveRecommendation(BaseModel):
+    """Совет по элективу рабочего учебного плана.
+
+    kind=choice — в РУП перечислены варианты: recommended — какой выбрать.
+    kind=slot — в РУП только «Дисциплина по выбору N»: focus — какое направление искать в каталоге элективов,
+    market_skills — какие недостающие навыки рынка им закрыть."""
+
+    kind: Literal["choice", "slot"] = Field(default="choice", description="choice — варианты есть в РУП; slot — только слот.")
+    semester: str = Field(..., description="Семестр (или курс) группы, как в документе; пусто — не указан.")
+    group_name: str = Field(..., description="Название группы выбора (КВ 3, «Компонент по выбору» ...).")
+    options: list[str] = Field(..., description="Варианты дисциплин группы (дословно из РУП); пусто для slot.")
+    recommended: str = Field(..., description="Рекомендуемый вариант — один из options; пусто для slot.")
+    focus: str = Field(default="", description="Для slot: какое направление электива искать в каталоге вуза.")
+    reason: str = Field(..., description="Почему этот вариант лучше для выбранной профессии.")
+    market_skills: list[SkillDemand] = Field(
+        default_factory=list,
+        description="Навыки рынка, которые даёт рекомендуемая дисциплина, с долей вакансий hh.kz.",
+    )
+
+
 class AnalyzeResponse(BaseModel):
     """Единый контракт ответа API, объединяющий все 6 фич SkillSync AI."""
 
     target_role: str = Field(..., description="Выбранная целевая роль.")
+    document_type: DocumentType = Field(
+        default="syllabus",
+        description="Что анализировали: syllabus — силлабус(ы), curriculum — рабочий учебный план.",
+    )
+    documents: list[str] = Field(default_factory=list, description="Имена проанализированных файлов.")
+    language: str = Field(default="ru", description="Язык ответа (ru | kk | en) — совпадает с языком документов.")
+    summary: str = Field(default="", description="Короткий вердикт: насколько программа готовит к профессии.")
     region_mode: Literal["local", "remote"] = Field(
         ...,
         description="Выбранный режим региона (local / remote) — Фича 5.",
@@ -185,7 +220,7 @@ class AnalyzeResponse(BaseModel):
     )
     syllabus_xray: SyllabusXRay = Field(
         ...,
-        description="Фича 1: Рентген силлабуса.",
+        description="Фича 1: Рентген силлабуса / учебного плана.",
     )
     roi_roadmap: list[RoadmapStep] = Field(
         ...,
@@ -195,6 +230,7 @@ class AnalyzeResponse(BaseModel):
         ...,
         description="Фича 3: Пульс рынка труда из БД вакансий.",
     )
+    region_advice: str = Field(default="", description="Фича 5: совет под выбранный режим региона (local / remote).")
     bridge_project: Optional[BridgeProject] = Field(
         default=None,
         description="Фича 4: ТЗ пет-проекта. null — если LLM не смог сгенерировать валидный проект (остальные фичи при этом готовы).",
@@ -202,4 +238,8 @@ class AnalyzeResponse(BaseModel):
     resume_bullets: list[ResumeBullet] = Field(
         ...,
         description="Фича 6: Перевод академического опыта в резюме по формуле XYZ.",
+    )
+    elective_recommendations: list[ElectiveRecommendation] = Field(
+        default_factory=list,
+        description="Какие элективы выбрать (только document_type=curriculum; пусто — в РУП нет групп выбора).",
     )

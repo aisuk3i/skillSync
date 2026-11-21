@@ -19,7 +19,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.database.db_repository import match_role
 from app.database.ingest import import_professions, import_vacancies
 from app.database.schema import init_db
-from app.services.market import HHClient, HHUnavailableError, ProfessionQuery, ensure_fresh, get_market_settings
+from app.services.market import (HHClient, HHUnavailableError, ProfessionQuery, ensure_fresh,
+                                 ensure_fresh_nonblocking, get_market_settings)
+from app.services.market import freshness
 from app.services.market.hh_client import to_kzt, vacancy_to_row
 
 
@@ -112,7 +114,9 @@ class HHClientTests(unittest.TestCase):
         self.assertEqual(len(rows), 3)
         self.assertTrue(all(r["region_mode"] == "remote" for r in rows))
         search = next(r for r in mock.requests if r.url.path == "/vacancies")
-        self.assertEqual(parse_qs(urlparse(str(search.url)).query)["work_format"], ["REMOTE"])
+        q = parse_qs(urlparse(str(search.url)).query)
+        self.assertEqual(q["work_format"], ["REMOTE"])
+        self.assertNotIn("area", q)  # удалёнка — по всем регионам (HH_REMOTE_AREA_ID пуст)
         self.assertEqual(search.headers["Authorization"], "Bearer tok")
 
     def test_access_denied_and_rate_limit_raise(self):
@@ -225,6 +229,42 @@ class FreshnessTests(unittest.TestCase):
         self.assertEqual(self.ensure(src, settings=settings(hh_enabled=False)).status, "disabled")
         self.assertEqual(self.ensure(src, role="manual").status, "not_configured")
         self.assertEqual(self.ensure(src, role="unknown").status, "not_configured")
+        self.assertEqual(src.calls, 0)
+
+
+class NonBlockingFreshnessTests(FreshnessTests):
+    """stale-while-revalidate: данные есть — анализ не ждёт парсинг hh."""
+
+    def nb(self, src, **kw):
+        async def go():
+            res = await ensure_fresh_nonblocking("backend", "local", engine=self.engine, source=src,
+                                                 settings=kw.get("settings", settings()))
+            again = await ensure_fresh_nonblocking("backend", "local", engine=self.engine, source=src,
+                                                   settings=kw.get("settings", settings()))
+            await asyncio.gather(*list(freshness._background.values()))
+            return res, again
+        return asyncio.run(go())
+
+    def test_no_data_waits_for_parsing(self):
+        src = FakeSource(hh_rows([1, 2]))
+        res, again = self.nb(src)
+        self.assertEqual((res.status, again.status), ("refreshed", "fresh"))
+        self.assertEqual(src.calls, 1)
+
+    def test_stale_data_refreshes_in_background_once(self):
+        self.ensure(FakeSource(hh_rows([1, 2])))
+        src = FakeSource(hh_rows([3, 4, 5]), delay=0.05)
+        res, again = self.nb(src, settings=settings(ttl_hours=0))
+        self.assertEqual((res.status, again.status), ("refreshing", "refreshing"))
+        self.assertEqual(src.calls, 1)  # второй запрос не запустил второй парсинг
+        self.assertEqual(self.q("SELECT COUNT(*) FROM vacancies WHERE is_active = 1")[0][0], 3)
+        self.assertEqual(freshness._background, {})
+
+    def test_fresh_and_disabled_do_not_call_hh(self):
+        self.ensure(FakeSource(hh_rows([1, 2])))
+        src = FakeSource(hh_rows([3]))
+        self.assertEqual(self.nb(src)[0].status, "fresh")
+        self.assertEqual(self.nb(src, settings=settings(hh_enabled=False))[0].status, "disabled")
         self.assertEqual(src.calls, 0)
 
 

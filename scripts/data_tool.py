@@ -3,10 +3,11 @@
     python -m scripts.data_tool init                         # создать таблицы (безопасно, данные не трогает)
     python -m scripts.data_tool import [--professions P.csv] [--vacancies V.csv] [--resources R.csv]
                                        [--aliases A.csv] [--stoplist S.txt]
-                                       [--sync-source] [--check-links] [--min-count 3]
+                                       [--sync-source] [--check-links] [--min-count 2]
     python -m scripts.data_tool warm [--role backend] [--region local|remote|all] [--force]
                                                              # спарсить hh заранее (перед демо)
-    python -m scripts.data_tool refresh [--min-count 3]      # пересчитать vacancy_skills_agg
+    python -m scripts.data_tool purge --source habr_career  # удалить вакансии источника + пересчитать агрегат
+    python -m scripts.data_tool refresh [--min-count 2]      # переприменить словари навыков + пересчитать агрегат
     python -m scripts.data_tool check                        # отчёт: готово ли для анализа (код выхода 1 — нет)
 
 Алиасы/стоп-лист по умолчанию берутся из SKILL_ALIASES_PATH / SKILL_STOPLIST_PATH (data/skill_aliases.csv,
@@ -17,6 +18,7 @@ data/skill_stoplist.txt) — те же файлы использует живо�
 from __future__ import annotations
 
 import argparse
+import os
 import asyncio
 import csv
 import sys
@@ -40,6 +42,7 @@ from app.database.ingest import (  # noqa: F401 — реэкспорт для т
     parse_salary,
     parse_vacancy,
     refresh_aggregates,
+    renormalize_skills,
     replace_source_snapshot,
     resolve_skills,
     salary_fields,
@@ -145,8 +148,7 @@ async def warm(engine: AsyncEngine, role: Optional[str], region: str, force: boo
 
     settings = get_market_settings()
     if not settings.hh_enabled:
-        print("✗ HH_ENABLED=false (по умолчанию) — парсинг hh выключен. Разовый прогрев: "
-              "HH_ENABLED=true ./venv/bin/python -m scripts.data_tool warm; иначе — import --vacancies.")
+        print("✗ HH_ENABLED=false — парсинг hh выключен. Включите HH_ENABLED=true или загрузите import --vacancies.")
         return 1
     if role:
         roles = [role]
@@ -165,8 +167,30 @@ async def warm(engine: AsyncEngine, role: Optional[str], region: str, force: boo
             res = await ensure_fresh(r, m, engine=engine, settings=settings, force=force)
             ok = res.status in ("refreshed", "fresh")
             failed += not ok
-            print(f"{'✓' if ok else '✗'} {r:<18} {m:<7} {res.status:<14} вакансий={res.vacancies:<5} {res.detail}")
+            print(f"{'✓' if ok else '✗'} {r:<18} {m:<7} {res.status:<10} вакансий={res.vacancies:<5} {res.detail}")
+            if "заблокировал" in (res.detail or ""):
+                print("⚠ hh показал капчу — останавливаюсь, чтобы не продлевать блокировку. "
+                      "Повторите warm через 30+ минут (свежие пары пропускаются).")
+                return 1
+            if res.status == "refreshed":  # пауза между парами: HTML-парсинг hh банит за частые запросы
+                await asyncio.sleep(float(os.getenv("HH_PAIR_PAUSE_S", "20")))
     return 1 if failed else 0
+
+
+# --------------------------------------------------------------------------- #
+# Удаление источника (например, старых данных другого сайта)
+# --------------------------------------------------------------------------- #
+async def purge(engine: AsyncEngine, source: str, min_count: int) -> int:
+    scope = {"s": source}
+    async with engine.begin() as conn:
+        n = (await conn.execute(text("SELECT COUNT(*) FROM vacancies WHERE source = :s"), scope)).scalar() or 0
+        await conn.execute(text(
+            "DELETE FROM vacancy_skills WHERE vacancy_id IN (SELECT id FROM vacancies WHERE source = :s)"), scope)
+        await conn.execute(text("DELETE FROM vacancies WHERE source = :s"), scope)
+        await conn.execute(text("DELETE FROM market_snapshots WHERE source = :s"), scope)
+    print(f"Источник '{source}': удалено вакансий {n}")
+    print(f"vacancy_skills_agg пересчитан: {await refresh_aggregates(engine, min_count)} строк")
+    return 0
 
 
 # --------------------------------------------------------------------------- #
@@ -177,6 +201,8 @@ async def _main(args: argparse.Namespace) -> int:
     from app.services.market import get_market_settings
 
     await init_db(engine)
+    if getattr(args, "min_count", None) is None and hasattr(args, "min_count"):
+        args.min_count = get_market_settings().min_skill_count  # один порог шума и у CLI, и у живого парсера
     code = 0
     if args.cmd == "init":
         print("Таблицы созданы/проверены.")
@@ -196,7 +222,12 @@ async def _main(args: argparse.Namespace) -> int:
         code = await check(engine) if args.vacancies else 0
     elif args.cmd == "warm":
         code = await warm(engine, args.role, args.region, args.force)
+    elif args.cmd == "purge":
+        code = await purge(engine, args.source, args.min_count)
     elif args.cmd == "refresh":
+        ms = get_market_settings()
+        changed = await renormalize_skills(engine, load_aliases(ms.skill_aliases_path), load_stoplist(ms.skill_stoplist_path))
+        print(f"словари навыков переприменены: изменено вакансий {changed}")
         print(f"vacancy_skills_agg пересчитан: {await refresh_aggregates(engine, args.min_count)} строк")
     elif args.cmd == "check":
         code = await check(engine)
@@ -217,13 +248,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     imp.add_argument("--sync-source", action="store_true", help="вакансии источника, которых нет в файле, → is_active=false")
     imp.add_argument("--check-links", action="store_true", help="проверить HTTP-доступность ссылок ресурсов")
     imp.add_argument("--no-refresh", action="store_true")
-    imp.add_argument("--min-count", type=int, default=3)
+    imp.add_argument("--min-count", type=int, default=None, help="по умолчанию MARKET_MIN_SKILL_COUNT (2)")
     wrm = sub.add_parser("warm")
     wrm.add_argument("--role", help="slug одной профессии (по умолчанию — все с параметрами hh)")
     wrm.add_argument("--region", choices=[*REGION_MODES, "all"], default="all")
     wrm.add_argument("--force", action="store_true", help="игнорировать TTL и паузу после ошибки")
+    prg = sub.add_parser("purge")
+    prg.add_argument("--source", required=True, help="источник вакансий, напр. habr_career")
+    prg.add_argument("--min-count", type=int, default=None, help="по умолчанию MARKET_MIN_SKILL_COUNT (2)")
     ref = sub.add_parser("refresh")
-    ref.add_argument("--min-count", type=int, default=3)
+    ref.add_argument("--min-count", type=int, default=None, help="по умолчанию MARKET_MIN_SKILL_COUNT (2)")
     sub.add_parser("check")
     args = p.parse_args(argv)
     if args.cmd == "import" and not (args.professions or args.vacancies or args.resources):

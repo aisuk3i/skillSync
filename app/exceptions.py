@@ -12,7 +12,7 @@ class MarketDataUnavailableError(Exception):
 
 
 class SkillSyncPDFError(Exception):
-    """Base exception for PDF validation and parsing errors."""
+    """Ошибки загрузки и разбора документов (PDF / DOCX / XLSX) -> HTTP 400."""
 
     def __init__(self, message: str, error_code: str = "PDF_PROCESSING_ERROR") -> None:
         self.message = message
@@ -21,33 +21,33 @@ class SkillSyncPDFError(Exception):
 
 
 class InvalidFileTypeError(SkillSyncPDFError):
-    """Raised when uploaded file is not a valid PDF MIME type."""
+    """Файл не PDF / DOCX / XLSX (формат определяется по содержимому)."""
 
     def __init__(
         self,
-        message: str = "Недопустимый формат файла. Ожидается PDF-документ (application/pdf).",
+        message: str = "Недопустимый формат файла. Загрузите PDF, Word (.docx) или Excel (.xlsx).",
     ) -> None:
         super().__init__(message=message, error_code="INVALID_FILE_TYPE")
 
 
 class FileTooLargeError(SkillSyncPDFError):
-    """Raised when uploaded PDF exceeds the maximum allowed size."""
+    """Файл больше допустимого лимита."""
 
     def __init__(
         self,
-        message: str = "Размер PDF-файла превышает максимально допустимый лимит в 10 МБ.",
+        message: str = "Размер файла превышает максимально допустимый лимит в 10 МБ.",
     ) -> None:
         super().__init__(message=message, error_code="FILE_TOO_LARGE")
 
 
 class UnreadablePDFError(SkillSyncPDFError):
-    """Raised when PDF cannot be parsed or contains fewer than 100 readable characters."""
+    """Документ не читается или в нём меньше 100 символов текста."""
 
     def __init__(
         self,
         message: str = (
-            "Не удалось извлечь достаточный объём текста из PDF. "
-            "Убедитесь, что файл не повреждён, не защищён паролем и не является отсканированным изображением без текстового слоя."
+            "Не удалось извлечь достаточный объём текста из документа. "
+            "Убедитесь, что файл не повреждён, не защищён паролем и не является сканом без текстового слоя."
         ),
     ) -> None:
         super().__init__(message=message, error_code="UNREADABLE_PDF")

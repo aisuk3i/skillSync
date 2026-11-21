@@ -149,9 +149,10 @@ class HHClient:
                 if c.get("code") and c.get("rate")}
 
     def _search_params(self, profession: ProfessionQuery, region_mode: str, page: int) -> list[tuple[str, str]]:
-        params = [("per_page", str(PER_PAGE)), ("page", str(page)), ("order_by", "publication_time")]
-        if self._s.hh_area_id:
-            params.append(("area", self._s.hh_area_id))
+        params = [("per_page", str(PER_PAGE)), ("page", str(page))]  # сортировка по релевантности
+        area = self._s.hh_remote_area_id if region_mode == "remote" else self._s.hh_area_id
+        if area:
+            params.append(("area", area))
         if self._s.hh_host:
             params.append(("host", self._s.hh_host))
         params += [("professional_role", rid) for rid in profession.hh_role_ids]
