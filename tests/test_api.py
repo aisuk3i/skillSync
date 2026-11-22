@@ -416,6 +416,7 @@ class AnalyzeFlowTests(APITestBase):
         self.assertIn("/api/analyze", js.text)
         self.assertIn("document_type", js.text)
         self.assertEqual(self.client.get("/css/styles.css").status_code, 200)
+        self.assertEqual(js.headers.get("cache-control"), "no-cache")  # без залипания старого JS в браузере
         self.assertEqual(self.client.get("/health").json()["status"], "ok")  # API важнее статики
 
     def test_role_with_typo_and_kazakh_name(self):

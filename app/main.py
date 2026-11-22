@@ -329,7 +329,17 @@ async def analyze_documents(
 
 
 # Фронтенд монтируется последним: API-роуты (/api/*, /health, /docs) имеют приоритет над статикой.
+class RevalidatingStaticFiles(StaticFiles):
+    """Статика с `Cache-Control: no-cache`: браузер сверяется с сервером по ETag (304, если файл не менялся),
+    поэтому после обновления фронтенда пользователи не сидят на старом JS из кэша."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 if FRONTEND_DIR.is_dir():
-    app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
+    app.mount("/", RevalidatingStaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
 else:
     logger.warning("Папка фронтенда не найдена: %s — GET / вернёт 404", FRONTEND_DIR)
