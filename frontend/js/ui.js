@@ -11,16 +11,16 @@
     try { var x = new URL(u); return x.protocol === "http:" || x.protocol === "https:" ? x.href : "#"; } catch (e) { return "#"; }
   };
   SS.host = function (u) { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return ""; } };
-  SS.fmtKzt = function (n) { return n ? new Intl.NumberFormat("ru-RU").format(Math.round(n)) + " ₸" : "не указана"; };
-  SS.fmtNum = function (n) { return new Intl.NumberFormat("ru-RU").format(n || 0); };
-  SS.pct = function (n) { return (Math.round((n || 0) * 10) / 10).toString().replace(".", ",") + "%"; };
+  SS.fmtKzt = function (n) { return n ? new Intl.NumberFormat(SS.locale()).format(Math.round(n)) + " ₸" : SS.t("не указана"); };
+  SS.fmtNum = function (n) { return new Intl.NumberFormat(SS.locale()).format(n || 0); };
+  SS.pct = function (n) { var s = (Math.round((n || 0) * 10) / 10).toString(); return (SS.lang === "en" ? s : s.replace(".", ",")) + "%"; };
   SS.fmtDate = function (iso) {
     if (!iso) return "—";
     var d = new Date(iso);
-    return isNaN(d) ? String(iso) : d.toLocaleString("ru-RU", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+    return isNaN(d) ? String(iso) : d.toLocaleString(SS.locale(), { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
   };
-  SS.fmtSize = function (b) { return b > 1048576 ? (b / 1048576).toFixed(1) + " МБ" : Math.max(1, Math.round(b / 1024)) + " КБ"; };
-  SS.regionName = function (r) { return r === "remote" ? "Удалённо" : "Казахстан"; };
+  SS.fmtSize = function (b) { return b > 1048576 ? (b / 1048576).toFixed(1) + " " + SS.t("МБ") : Math.max(1, Math.round(b / 1024)) + " " + SS.t("КБ"); };
+  SS.regionName = function (r) { return r === "remote" ? SS.t("Удалённо") : SS.t("Казахстан"); };
 
   var P = {
     home: '<path d="M3 11l9-8 9 8M5 10v10h14V10"/>',
@@ -68,12 +68,12 @@
     setTimeout(function () { el.remove(); }, 3800);
   };
   SS.copy = function (text, okMsg) {
-    var done = function () { SS.toast(okMsg || "Скопировано"); };
+    var done = function () { SS.toast(okMsg || SS.t("Скопировано")); };
     if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(done, fallback); } else fallback();
     function fallback() {
       var ta = document.createElement("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
       document.body.appendChild(ta); ta.select();
-      try { document.execCommand("copy"); done(); } catch (e) { SS.toast("Не удалось скопировать", "e"); }
+      try { document.execCommand("copy"); done(); } catch (e) { SS.toast(SS.t("Не удалось скопировать"), "e"); }
       ta.remove();
     }
   };
@@ -94,17 +94,15 @@
     return '<div class="head"><div><h1 class="h1">' + SS.esc(title) + "</h1>" + (sub ? '<p class="sm" style="margin-top:6px;font-size:14px">' + sub + "</p>" : "") + "</div>" + (right || "") + "</div>";
   };
   SS.needReport = function () {
-    return SS.empty("scan", "Отчёта пока нет", "Загрузите силлабусы или рабочий учебный план (PDF, DOCX, XLSX), и здесь появятся результаты анализа.", '<a class="btn" href="#/">Загрузить документы</a>');
+    return SS.empty("scan", SS.t("Отчёта пока нет"), SS.t("Загрузите силлабусы или рабочий учебный план (PDF, DOCX, XLSX), и здесь появятся результаты анализа."), '<a class="btn" href="#/">' + SS.t("Загрузить документы") + "</a>");
   };
   /* Тип и имена документов отчёта (старые отчёты из localStorage — без document_type/documents) */
   SS.isRup = function (rep) { return !!rep && rep.data.document_type === "curriculum"; };
-  SS.docKind = function (rep) { return SS.isRup(rep) ? "РУП" : "Силлабус"; };
+  SS.docKind = function (rep) { return SS.isRup(rep) ? SS.t("РУП") : SS.t("Силлабус"); };
   SS.docsLabel = function (rep) {
     var d = (rep && rep.data.documents) || [];
     return d.length ? d.join(" + ") : (rep && rep.fileName) || "—";
   };
-  SS.plural = function (n, one, few, many) {
-    var a = n % 10, b = n % 100;
-    return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
-  };
+  /* Название профессии из каталога по языку интерфейса (в отчёте хранится slug или введённый текст) */
+  SS.roleName = function (p) { return (SS.lang === "en" ? p.name_en : p.name_ru) || p.name_ru || p.slug; };
 })();
